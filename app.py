@@ -100,28 +100,16 @@ def find_violations(params):
             if not WHO_STANDARDS[name][0] <= value <= WHO_STANDARDS[name][1]]
 
 def predict_water_quality(model, params):
-    """SAFE sirf tab, jab koi limit cross na ho aur model (agar hai) bhi safe kahe"""
+    """Score model se aata hai; SAFE tabhi, jab koi limit bhi cross na ho"""
     violations = find_violations(params)
-    safe_prob = None
-
-    if model is not None:
-        try:
-            features = pd.DataFrame([{col: params[name] for name, col in FEATURES.items()}])
-            probabilities = model.predict_proba(features)[0]
-            # Dataset mein 1 = Potable (safe), 0 = Not potable
-            safe_prob = probabilities[list(model.classes_).index(1)] * 100
-        except Exception as e:
-            st.error(f"Model prediction error: {e}")
-
-    used_model = safe_prob is not None
-    if not used_model:
-        # Rules ka score, asli probability nahi
-        safe_prob = 100 * (1 - len(violations) / len(params))
-
+    features = pd.DataFrame([{col: params[name] for name, col in FEATURES.items()}])
+    probabilities = model.predict_proba(features)[0]
+    # Dataset mein 1 = Potable (safe), 0 = Not potable
+    safe_prob = probabilities[list(model.classes_).index(1)] * 100
     model_safe = safe_prob >= 50
+
     return {
-        'is_safe': not violations and (model_safe or not used_model),
-        'used_model': used_model,
+        'is_safe': model_safe and not violations,
         'model_safe': model_safe,
         'violations': violations,
         'safe_probability': round(float(safe_prob), 1),
@@ -194,7 +182,8 @@ st.markdown("### AI-Powered Water Quality Assessment | WHO 2021 Standards")
 # Load model
 model, model_error = load_model()
 if model is None:
-    st.warning(f"⚠️ Model load nahi hua, sirf limits check ho rahi hain. ({model_error})")
+    st.error(f"❌ Model load nahi hua, app nahi chalegi. ({model_error})")
+    st.stop()
 
 # Check if analysis should run
 if analyze_button:
@@ -225,8 +214,7 @@ if analyze_button:
         
         with col2:
             st.metric("Safe Score", f"{result['safe_probability']}%", 
-                     delta=None if not result['used_model'] else
-                     ("Model: Potable" if result['model_safe'] else "Model: Not potable"))
+                     delta=("Model: Potable" if result['model_safe'] else "Model: Not potable"))
         
         with col3:
             st.metric("Unsafe Score", f"{result['unsafe_probability']}%")
@@ -253,7 +241,7 @@ if analyze_button:
             fig = go.Figure(go.Indicator(
                 mode = "gauge+number+delta",
                 value = result['safe_probability'],
-                title = {'text': "Model Score" if result['used_model'] else "Rules Score", 'font': {'size': 20}},
+                title = {'text': "Model Score", 'font': {'size': 20}},
                 delta = {'reference': 50},
                 gauge = {
                     'axis': {'range': [None, 100]},
@@ -361,25 +349,20 @@ with tab1:
         
         with col1:
             st.markdown("#### Feature Importance")
-            if model is not None:
-                importance_data = dict(sorted(
-                    zip(FEATURES, model.feature_importances_), key=lambda x: x[1]))
-            else:
-                importance_data = {}
-                st.info("Model load hone par yahan asli importance dikhegi.")
+            importance_data = dict(sorted(
+                zip(FEATURES, model.feature_importances_), key=lambda x: x[1]))
             
-            if importance_data:
-                fig3 = px.bar(
-                    x=list(importance_data.values()),
-                    y=list(importance_data.keys()),
-                    orientation='h',
-                    title="Parameter Impact on Water Quality",
-                    labels={'x': 'Impact Score', 'y': 'Parameter'},
-                    color=list(importance_data.values()),
-                    color_continuous_scale='blues'
-                )
-                fig3.update_layout(height=400)
-                st.plotly_chart(fig3, use_container_width=True)
+            fig3 = px.bar(
+                x=list(importance_data.values()),
+                y=list(importance_data.keys()),
+                orientation='h',
+                title="Parameter Impact on Water Quality",
+                labels={'x': 'Impact Score', 'y': 'Parameter'},
+                color=list(importance_data.values()),
+                color_continuous_scale='blues'
+            )
+            fig3.update_layout(height=400)
+            st.plotly_chart(fig3, use_container_width=True)
         
         with col2:
             # Safe rate trend
