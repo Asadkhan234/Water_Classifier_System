@@ -1,11 +1,10 @@
 import streamlit as st
 import pandas as pd
 import numpy as np
-import pickle
+import joblib
 import plotly.graph_objects as go
 import plotly.express as px
 from datetime import datetime
-import matplotlib.pyplot as plt
 
 # Page configuration
 st.set_page_config(
@@ -66,11 +65,22 @@ st.markdown("""
 @st.cache_resource
 def load_model():
     try:
-        with open('model.pkl', 'rb') as f:
-            model = pickle.load(f)
-        return model
-    except:
-        return None
+        return joblib.load('model.pkl'), None
+    except Exception as e:
+        return None, f"{type(e).__name__}: {e}"
+
+# Training data ke column names (isi order mein)
+FEATURES = {
+    'pH': 'ph',
+    'Hardness': 'Hardness',
+    'Total Dissolved Solids': 'Solids',
+    'Chloramines': 'Chloramines',
+    'Sulfate': 'Sulfate',
+    'Conductivity': 'Conductivity',
+    'Organic Carbon': 'Organic_carbon',
+    'Trihalomethanes': 'Trihalomethanes',
+    'Turbidity': 'Turbidity'
+}
 
 # WHO Standards
 WHO_STANDARDS = {
@@ -85,94 +95,38 @@ WHO_STANDARDS = {
     'Turbidity': (0, 1, 'NTU')
 }
 
-# Prediction function
+def find_violations(params):
+    return [name for name, value in params.items()
+            if not WHO_STANDARDS[name][0] <= value <= WHO_STANDARDS[name][1]]
+
 def predict_water_quality(model, params):
-    """Make prediction using loaded model or heuristic rules"""
-    
+    """SAFE sirf tab, jab koi limit cross na ho aur model (agar hai) bhi safe kahe"""
+    violations = find_violations(params)
+    safe_prob = None
+
     if model is not None:
         try:
-            # Prepare features in the right order
-            features = np.array([[
-                params['pH'],
-                params['Hardness'],
-                params['Total Dissolved Solids'],
-                params['Chloramines'],
-                params['Sulfate'],
-                params['Conductivity'],
-                params['Organic Carbon'],
-                params['Trihalomethanes'],
-                params['Turbidity']
-            ]])
-            
-            # Make prediction
-            prediction = model.predict(features)[0]
+            features = pd.DataFrame([{col: params[name] for name, col in FEATURES.items()}])
             probabilities = model.predict_proba(features)[0]
-            
-            # Adjust based on your model's classes
-            # Assuming 0 = Safe, 1 = Unsafe (adjust if different)
-            is_safe = bool(prediction == 0)
-            safe_prob = probabilities[0] * 100
-            unsafe_prob = probabilities[1] * 100
-            
-            return {
-                'is_safe': is_safe,
-                'safe_probability': round(safe_prob, 1),
-                'unsafe_probability': round(unsafe_prob, 1),
-                'confidence': round(max(safe_prob, unsafe_prob), 1)
-            }
+            # Dataset mein 1 = Potable (safe), 0 = Not potable
+            safe_prob = probabilities[list(model.classes_).index(1)] * 100
         except Exception as e:
             st.error(f"Model prediction error: {e}")
-            return fallback_prediction(params)
-    else:
-        return fallback_prediction(params)
 
-def fallback_prediction(params):
-    """Heuristic fallback based on WHO standards"""
-    risk = 0
-    
-    # pH check
-    ph = params['pH']
-    if ph < 6.5 or ph > 8.5:
-        risk += 0.22
-    
-    # TDS check
-    if params['Total Dissolved Solids'] > 1000:
-        risk += min(0.18, (params['Total Dissolved Solids'] - 1000) / 5000 * 0.18)
-    
-    # Chloramines check
-    if params['Chloramines'] > 4:
-        risk += min(0.20, (params['Chloramines'] - 4) / 8 * 0.20)
-    
-    # Sulfate check
-    if params['Sulfate'] > 250:
-        risk += min(0.12, (params['Sulfate'] - 250) / 300 * 0.12)
-    
-    # Conductivity check
-    if params['Conductivity'] > 400:
-        risk += min(0.10, (params['Conductivity'] - 400) / 800 * 0.10)
-    
-    # Organic Carbon check
-    if params['Organic Carbon'] > 2:
-        risk += min(0.15, (params['Organic Carbon'] - 2) / 18 * 0.15)
-    
-    # Trihalomethanes check
-    if params['Trihalomethanes'] > 80:
-        risk += min(0.12, (params['Trihalomethanes'] - 80) / 120 * 0.12)
-    
-    # Turbidity check
-    if params['Turbidity'] > 1:
-        risk += min(0.18, (params['Turbidity'] - 1) / 9 * 0.18)
-    
-    risk = min(1, max(0, risk))
-    is_safe = risk < 0.5
-    safe_prob = (1 - risk) * 100
-    unsafe_prob = risk * 100
-    
+    used_model = safe_prob is not None
+    if not used_model:
+        # Rules ka score, asli probability nahi
+        safe_prob = 100 * (1 - len(violations) / len(params))
+
+    model_safe = safe_prob >= 50
     return {
-        'is_safe': is_safe,
-        'safe_probability': round(safe_prob, 1),
-        'unsafe_probability': round(unsafe_prob, 1),
-        'confidence': round(max(safe_prob, unsafe_prob), 1)
+        'is_safe': not violations and (model_safe or not used_model),
+        'used_model': used_model,
+        'model_safe': model_safe,
+        'violations': violations,
+        'safe_probability': round(float(safe_prob), 1),
+        'unsafe_probability': round(float(100 - safe_prob), 1),
+        'confidence': round(float(max(safe_prob, 100 - safe_prob)), 1)
     }
 
 # Initialize session state for history
@@ -195,7 +149,7 @@ with st.sidebar:
     hardness = st.number_input("Hardness (mg/L)", 0, 800, 150,
                                help="Maximum recommended: 500 mg/L")
     
-    tds = st.number_input("Total Dissolved Solids (mg/L)", 0, 50000, 10000,
+    tds = st.number_input("Total Dissolved Solids (mg/L)", 0, 65000, 10000,
                           help="Maximum recommended: 1000 mg/L")
     
     chloramines = st.number_input("Chloramines (mg/L)", 0.0, 20.0, 7.0, 0.1,
@@ -238,7 +192,9 @@ st.markdown("# 🌊 AquaCore Water Intelligence Platform")
 st.markdown("### AI-Powered Water Quality Assessment | WHO 2021 Standards")
 
 # Load model
-model = load_model()
+model, model_error = load_model()
+if model is None:
+    st.warning(f"⚠️ Model load nahi hua, sirf limits check ho rahi hain. ({model_error})")
 
 # Check if analysis should run
 if analyze_button:
@@ -268,11 +224,12 @@ if analyze_button:
             st.metric("Status", status_text)
         
         with col2:
-            st.metric("Safe Probability", f"{result['safe_probability']}%", 
-                     delta="Potable" if result['is_safe'] else "Risky")
+            st.metric("Safe Score", f"{result['safe_probability']}%", 
+                     delta=None if not result['used_model'] else
+                     ("Model: Potable" if result['model_safe'] else "Model: Not potable"))
         
         with col3:
-            st.metric("Unsafe Probability", f"{result['unsafe_probability']}%")
+            st.metric("Unsafe Score", f"{result['unsafe_probability']}%")
         
         with col4:
             st.metric("Confidence", f"{result['confidence']}%")
@@ -285,17 +242,18 @@ if analyze_button:
         with colA:
             if result['is_safe']:
                 st.success("### 💧 Water is Safe for Consumption")
-                st.markdown("All parameters are within WHO recommended limits.")
+                st.markdown("Koi limit cross nahi hui.")
             else:
                 st.error("### 🚫 Water is Unsafe - Do Not Consume")
-                st.markdown("Parameters exceed WHO safety thresholds.")
+                st.markdown("Limits cross hui hain." if result['violations']
+                            else "Limits theek hain, lekin model ne unsafe predict kiya.")
         
         with colB:
             # Create gauge chart for probability
             fig = go.Figure(go.Indicator(
                 mode = "gauge+number+delta",
                 value = result['safe_probability'],
-                title = {'text': "Safety Score", 'font': {'size': 20}},
+                title = {'text': "Model Score" if result['used_model'] else "Rules Score", 'font': {'size': 20}},
                 delta = {'reference': 50},
                 gauge = {
                     'axis': {'range': [None, 100]},
@@ -402,30 +360,26 @@ with tab1:
         col1, col2 = st.columns(2)
         
         with col1:
-            # Feature importance (based on heuristic or actual model)
             st.markdown("#### Feature Importance")
-            importance_data = {
-                'pH': 0.22,
-                'Chloramines': 0.20,
-                'Turbidity': 0.18,
-                'TDS': 0.18,
-                'Organic Carbon': 0.15,
-                'Sulfate': 0.12,
-                'THMs': 0.12,
-                'Conductivity': 0.10
-            }
+            if model is not None:
+                importance_data = dict(sorted(
+                    zip(FEATURES, model.feature_importances_), key=lambda x: x[1]))
+            else:
+                importance_data = {}
+                st.info("Model load hone par yahan asli importance dikhegi.")
             
-            fig3 = px.bar(
-                x=list(importance_data.values()),
-                y=list(importance_data.keys()),
-                orientation='h',
-                title="Parameter Impact on Water Quality",
-                labels={'x': 'Impact Score', 'y': 'Parameter'},
-                color=list(importance_data.values()),
-                color_continuous_scale='blues'
-            )
-            fig3.update_layout(height=400)
-            st.plotly_chart(fig3, use_container_width=True)
+            if importance_data:
+                fig3 = px.bar(
+                    x=list(importance_data.values()),
+                    y=list(importance_data.keys()),
+                    orientation='h',
+                    title="Parameter Impact on Water Quality",
+                    labels={'x': 'Impact Score', 'y': 'Parameter'},
+                    color=list(importance_data.values()),
+                    color_continuous_scale='blues'
+                )
+                fig3.update_layout(height=400)
+                st.plotly_chart(fig3, use_container_width=True)
         
         with col2:
             # Safe rate trend
@@ -525,7 +479,7 @@ with tab4:
     #### 🧠 AI Model
     - Trained on Kaggle Water Potability dataset (3,276 samples, 9 features)
     - Uses Random Forest classifier with feature importance analysis
-    - Achieves high accuracy in predicting water potability
+    - Accuracy limited hai (original notebook ka test: lagbhag 65%)
     
     #### 📊 Parameters Analyzed
     - pH Level
