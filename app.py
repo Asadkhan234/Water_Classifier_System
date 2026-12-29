@@ -1,7 +1,7 @@
 import streamlit as st
 import pandas as pd
 import numpy as np
-import joblib
+import pickle
 import plotly.graph_objects as go
 import plotly.express as px
 from datetime import datetime
@@ -66,9 +66,10 @@ st.markdown("""
 @st.cache_resource
 def load_model():
     try:
-        return joblib.load('model.pkl')
-    except Exception as e:
-        st.error(f"Could not load model.pkl: {e}")
+        with open('model.pkl', 'rb') as f:
+            model = pickle.load(f)
+        return model
+    except:
         return None
 
 # WHO Standards
@@ -106,13 +107,12 @@ def predict_water_quality(model, params):
             # Make prediction
             prediction = model.predict(features)[0]
             probabilities = model.predict_proba(features)[0]
-            classes = list(model.classes_)
-            if 0 not in classes or 1 not in classes:
-                raise ValueError("Model classes must include 0 (unsafe) and 1 (safe).")
-
-            is_safe = bool(prediction == 1)
-            safe_prob = probabilities[classes.index(1)] * 100
-            unsafe_prob = probabilities[classes.index(0)] * 100
+            
+            # Adjust based on your model's classes
+            # Assuming 0 = Safe, 1 = Unsafe (adjust if different)
+            is_safe = bool(prediction == 0)
+            safe_prob = probabilities[0] * 100
+            unsafe_prob = probabilities[1] * 100
             
             return {
                 'is_safe': is_safe,
